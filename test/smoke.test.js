@@ -11,8 +11,24 @@ import assert from 'node:assert/strict'
 import { mkdir, rm } from 'node:fs/promises'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { apply, inject, name } from '../lib/index.js'
 import { collector, makeHandle, makeSubprocess } from './helpers.mjs'
+
+/**
+ * The plugin entry imports @deepseek-ai/dsh-tools, a host-provided peer that is
+ * also mirrored in devDependencies for standalone development. When it is not
+ * installed — a bare checkout, or `npm test` during publish — the suite
+ * reports itself skipped instead of dying on module resolution.
+ */
+const plugin = await import('../lib/index.js').catch((error) => {
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' && /@deepseek-ai\/dsh-tools/.test(String(error.message))) return null
+  throw error
+})
+const smoke = plugin === null ? test.skip : test
+const { apply, inject, name } = plugin ?? {}
+
+test('host-half smoke: @deepseek-ai/dsh-tools is installed', {
+  skip: plugin !== null ? false : 'not installed — the integration tests below are skipped',
+}, () => {})
 
 const tmpRoot = join(process.cwd(), 'test', '.tmp', 'smoke')
 const ws = join(tmpRoot, 'ws')
@@ -46,7 +62,7 @@ const mockCtx = {
   },
 }
 
-apply(mockCtx)
+if (apply !== undefined) apply(mockCtx)
 const tool = (toolName) => tools.find((t) => t.name === toolName)
 const execFor = (cwd = ws) => ({ agent: { session: { header: { cwd } } }, signal: undefined })
 
@@ -83,7 +99,7 @@ test.after(async () => {
 })
 
 // ------------------------------------------------------------- registration
-test('apply: registers tools, skill, and guidance', () => {
+smoke('apply: registers tools, skill, and guidance', () => {
   assert.equal(name, 'dsh-python-env')
   assert.ok(
     Array.isArray(inject) && inject.includes('tools') && inject.includes('subprocess') && inject.includes('jobs') && inject.includes('sandboxPolicy'),
@@ -109,7 +125,7 @@ test('apply: registers tools, skill, and guidance', () => {
 })
 
 // ---------------------------------------------------------------- discover
-test('pyenv_discover: reports environments with probe data', async () => {
+smoke('pyenv_discover: reports environments with probe data', async () => {
   fakeVenv(join(ws, '.venv'))
   const { subprocess } = makeSubprocess([
     (spec) => (spec.argv[spec.argv.length - 1] === '--version' ? versionOutcome('Python 3.11.9') : { exitCode: 1, stderr: 'unexpected' }),
@@ -127,14 +143,14 @@ test('pyenv_discover: reports environments with probe data', async () => {
   assert.ok(venv.python.endsWith('python.exe') || venv.python.endsWith('python'), venv.python)
 })
 
-test('pyenv_discover: empty workspace reports none', async () => {
+smoke('pyenv_discover: empty workspace reports none', async () => {
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
   const value = await tool('pyenv_discover').execute({}, execFor())
   assert.equal(value.venvs.length, 0)
 })
 
-test('pyenv_discover: root_dir outside the workspace is rejected', async () => {
+smoke('pyenv_discover: root_dir outside the workspace is rejected', async () => {
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
   const value = await tool('pyenv_discover').execute({ root_dir: join(tmpRoot, '..', 'escape') }, execFor())
@@ -142,7 +158,7 @@ test('pyenv_discover: root_dir outside the workspace is rejected', async () => {
 })
 
 // ----------------------------------------------------------------- create
-test('pyenv_create: creates with the standard library and probes the result', async () => {
+smoke('pyenv_create: creates with the standard library and probes the result', async () => {
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv[spec.argv.length - 1] === '--version' ? versionOutcome('Python 3.13.2') : venvCreateOutcome(spec)),
     venvCreateOutcome,
@@ -162,7 +178,7 @@ test('pyenv_create: creates with the standard library and probes the result', as
   assert.ok(existsSync(join(ws, '.venv', 'pyvenv.cfg')))
 })
 
-test('pyenv_create: existing environment is recognized, not recreated', async () => {
+smoke('pyenv_create: existing environment is recognized, not recreated', async () => {
   fakeVenv(join(ws, 'env'))
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv[spec.argv.length - 1] === '--version' ? versionOutcome('Python 3.11.9') : { exitCode: 1 }),
@@ -175,7 +191,7 @@ test('pyenv_create: existing environment is recognized, not recreated', async ()
   assert.equal(spawns.length, 1, 'no venv creation spawn happened')
 })
 
-test('pyenv_create: invalid names are rejected', async () => {
+smoke('pyenv_create: invalid names are rejected', async () => {
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
   for (const bad of ['..', '.', 'a/b', 'a\\b', 'x'.repeat(65)]) {
@@ -184,7 +200,7 @@ test('pyenv_create: invalid names are rejected', async () => {
   }
 })
 
-test('pyenv_create: refuses to create over a non-venv directory', async () => {
+smoke('pyenv_create: refuses to create over a non-venv directory', async () => {
   await mkdir(join(ws, 'plain'), { recursive: true })
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
@@ -193,7 +209,7 @@ test('pyenv_create: refuses to create over a non-venv directory', async () => {
 })
 
 // ----------------------------------------------------------------- install
-test('pyenv_install: happy path installs into the discovered environment', async () => {
+smoke('pyenv_install: happy path installs into the discovered environment', async () => {
   fakeVenv(join(ws, '.venv'))
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv.includes('-m') && spec.argv.includes('pip') ? { exitCode: 0, stdout: 'pip 24.0' } : { exitCode: 1 }),
@@ -214,7 +230,7 @@ test('pyenv_install: happy path installs into the discovered environment', async
   assert.equal(installSpawn.argv[installSpawn.argv.length - 1], 'demo==1.0')
 })
 
-test('pyenv_install: auto-creates .venv when nothing exists', async () => {
+smoke('pyenv_install: auto-creates .venv when nothing exists', async () => {
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv[spec.argv.length - 1] === '--version' ? versionOutcome('Python 3.13.2') : { exitCode: 1 }),
     venvCreateOutcome,
@@ -230,7 +246,7 @@ test('pyenv_install: auto-creates .venv when nothing exists', async () => {
   assert.ok(existsSync(join(ws, '.venv', 'pyvenv.cfg')))
 })
 
-test('pyenv_install: ambiguous environments require an explicit venv', async () => {
+smoke('pyenv_install: ambiguous environments require an explicit venv', async () => {
   fakeVenv(join(ws, 'venv'))
   fakeVenv(join(ws, 'backend', 'env'))
   const { subprocess } = makeSubprocess([])
@@ -239,7 +255,7 @@ test('pyenv_install: ambiguous environments require an explicit venv', async () 
   assert.match(String(value.error), /multiple virtual environments found/)
 })
 
-test('pyenv_install: nothing to install is rejected', async () => {
+smoke('pyenv_install: nothing to install is rejected', async () => {
   fakeVenv(join(ws, '.venv'))
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
@@ -247,7 +263,7 @@ test('pyenv_install: nothing to install is rejected', async () => {
   assert.match(String(value.error), /nothing to install/)
 })
 
-test('pyenv_install: background path registers a job and streams', async () => {
+smoke('pyenv_install: background path registers a job and streams', async () => {
   fakeVenv(join(ws, '.venv'))
   const { subprocess } = makeSubprocess([
     (spec) => (spec.argv.includes('-m') && spec.argv.includes('pip') && spec.argv.includes('--version') ? { exitCode: 0, stdout: 'pip 24.0' } : { exitCode: 1 }),
@@ -284,7 +300,7 @@ function hangingService() {
   }
 }
 
-test('pyenv_install: deadline fires on a hanging pip and returns a detailed stop-reason', async () => {
+smoke('pyenv_install: deadline fires on a hanging pip and returns a detailed stop-reason', async () => {
   fakeVenv(join(ws, '.venv'))
   subprocessService = hangingService()
   const value = await tool('pyenv_install').execute({ packages: ['demo'], timeoutMs: 30 }, execFor())
@@ -297,7 +313,7 @@ test('pyenv_install: deadline fires on a hanging pip and returns a detailed stop
   assert.match(value.error, /Next steps:/)
 })
 
-test('pyenv_uninstall: deadline fires on a hanging pip and returns a detailed stop-reason', async () => {
+smoke('pyenv_uninstall: deadline fires on a hanging pip and returns a detailed stop-reason', async () => {
   fakeVenv(join(ws, '.venv'))
   subprocessService = hangingService()
   const value = await tool('pyenv_uninstall').execute({ packages: ['demo'], timeoutMs: 30 }, execFor())
@@ -308,7 +324,7 @@ test('pyenv_uninstall: deadline fires on a hanging pip and returns a detailed st
 })
 
 // ----------------------------------------------------------------- remove
-test('pyenv_remove: deletes a real environment', async () => {
+smoke('pyenv_remove: deletes a real environment', async () => {
   fakeVenv(join(ws, 'venv'))
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
@@ -319,7 +335,7 @@ test('pyenv_remove: deletes a real environment', async () => {
   assert.equal(existsSync(join(ws, 'venv')), false)
 })
 
-test('pyenv_remove: refuses non-environments and escapes', async () => {
+smoke('pyenv_remove: refuses non-environments and escapes', async () => {
   await mkdir(join(ws, 'plain'), { recursive: true })
   const { subprocess } = makeSubprocess([])
   subprocessService = subprocess
@@ -331,7 +347,7 @@ test('pyenv_remove: refuses non-environments and escapes', async () => {
 })
 
 // --------------------------------------------------- session policy parity
-test('read-only sessions: mutating tools refuse, discovery still works', async () => {
+smoke('read-only sessions: mutating tools refuse, discovery still works', async () => {
   fakeVenv(join(ws, '.venv'))
   standingMode = 'read-only'
   const { spawns, subprocess } = makeSubprocess([])
@@ -351,7 +367,7 @@ test('read-only sessions: mutating tools refuse, discovery still works', async (
   assert.equal(discover.error, undefined, 'discovery stays available in read-only sessions')
 })
 
-test('mutating tools: fail closed when the policy service is absent', async () => {
+smoke('mutating tools: fail closed when the policy service is absent', async () => {
   fakeVenv(join(ws, '.venv'))
   policyMounted = false
   const { spawns, subprocess } = makeSubprocess([])
@@ -362,7 +378,7 @@ test('mutating tools: fail closed when the policy service is absent', async () =
 })
 
 // ------------------------------------------------------ install extras
-test('pyenv_install: upgrade flag reaches pip as --upgrade', async () => {
+smoke('pyenv_install: upgrade flag reaches pip as --upgrade', async () => {
   fakeVenv(join(ws, '.venv'))
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv.includes('-m') && spec.argv.includes('pip') ? { exitCode: 0, stdout: 'pip 24.0' } : { exitCode: 1 }),
@@ -374,7 +390,7 @@ test('pyenv_install: upgrade flag reaches pip as --upgrade', async () => {
   assert.ok(spawns[1].spec.argv.includes('--upgrade'))
 })
 
-test('pyenv_install: editable local path is accepted and confined', async () => {
+smoke('pyenv_install: editable local path is accepted and confined', async () => {
   fakeVenv(join(ws, '.venv'))
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv.includes('-m') && spec.argv.includes('pip') ? { exitCode: 0, stdout: 'pip 24.0' } : { exitCode: 1 }),
@@ -389,7 +405,7 @@ test('pyenv_install: editable local path is accepted and confined', async () => 
   assert.equal(installArgv[editablePos + 1], ws, 'editable path rewritten to the guarded absolute workspace path')
 })
 
-test('pyenv_install: editable escapes and remote URLs are rejected before any spawn', async () => {
+smoke('pyenv_install: editable escapes and remote URLs are rejected before any spawn', async () => {
   fakeVenv(join(ws, '.venv'))
   const { spawns, subprocess } = makeSubprocess([])
   subprocessService = subprocess
@@ -401,7 +417,7 @@ test('pyenv_install: editable escapes and remote URLs are rejected before any sp
 })
 
 // ---------------------------------------------------------------- uninstall
-test('pyenv_uninstall: uninstalls from the discovered environment', async () => {
+smoke('pyenv_uninstall: uninstalls from the discovered environment', async () => {
   fakeVenv(join(ws, '.venv'))
   const { spawns, subprocess } = makeSubprocess([
     (spec) => (spec.argv.includes('-m') && spec.argv.includes('pip') && spec.argv.includes('--version') ? { exitCode: 0, stdout: 'pip 24.0' } : { exitCode: 1 }),
@@ -418,7 +434,7 @@ test('pyenv_uninstall: uninstalls from the discovered environment', async () => 
   assert.equal(uninstallArgv[uninstallArgv.length - 1], 'demo')
 })
 
-test('pyenv_uninstall: never auto-creates an environment', async () => {
+smoke('pyenv_uninstall: never auto-creates an environment', async () => {
   const { spawns, subprocess } = makeSubprocess([])
   subprocessService = subprocess
   const value = await tool('pyenv_uninstall').execute({ packages: ['demo'] }, execFor())
@@ -427,7 +443,7 @@ test('pyenv_uninstall: never auto-creates an environment', async () => {
 })
 
 // --------------------------------- optional multi-folder compatibility
-test('optional compatibility: secondary directories join the allowed roots', async () => {
+smoke('optional compatibility: secondary directories join the allowed roots', async () => {
   const sec = join(tmpRoot, 'sec')
   fakeVenv(join(sec, '.venv'))
   secondaryDirsList = [sec]
@@ -441,7 +457,7 @@ test('optional compatibility: secondary directories join the allowed roots', asy
   assert.ok(discover.venvs.some((v) => v.path === join(sec, '.venv')), 'secondary environment reported')
 })
 
-test('optional compatibility: create and install work inside a secondary directory', async () => {
+smoke('optional compatibility: create and install work inside a secondary directory', async () => {
   const sec = join(tmpRoot, 'sec')
   secondaryDirsList = [sec]
   const { spawns, subprocess } = makeSubprocess([
@@ -462,7 +478,7 @@ test('optional compatibility: create and install work inside a secondary directo
   assert.ok(spawns[4].spec.argv[0].startsWith(join(sec, 'env')), 'pip ran with the secondary environment interpreter')
 })
 
-test('optional compatibility: read-only sessions still deny secondary mutations', async () => {
+smoke('optional compatibility: read-only sessions still deny secondary mutations', async () => {
   const sec = join(tmpRoot, 'sec')
   fakeVenv(join(sec, '.venv'))
   secondaryDirsList = [sec]
@@ -474,7 +490,7 @@ test('optional compatibility: read-only sessions still deny secondary mutations'
   assert.equal(spawns.length, 0)
 })
 
-test('no multi-folder installed: zero effect, no extra context', async () => {
+smoke('no multi-folder installed: zero effect, no extra context', async () => {
   const discover = await tool('pyenv_discover').execute({}, execFor())
   assert.deepEqual(discover.scanned, [ws])
   const { spawns, subprocess } = makeSubprocess([])
